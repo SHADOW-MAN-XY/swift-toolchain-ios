@@ -1,0 +1,77 @@
+name: Build iOS Swift Toolchain
+
+on:
+  workflow_dispatch:
+    inputs:
+      swift_branch:
+        description: 'Swift release tag'
+        required: false
+        default: 'swift-6.4.3-RELEASE'
+      with_stdlib:
+        description: 'Build iOS stdlib dylibs (needed for standalone runtime)'
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  build-toolchain:
+    runs-on: macos-26
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show environment
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n hw.ncpu hw.memsize || true
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Make scripts executable
+        run: chmod +x Scripts/*.sh
+
+      - name: Configure stdlib build
+        run: |
+          PRESET=Scripts/swift-ios-toolchain-presets.ini
+          if [ "${{ inputs.with_stdlib }}" = "false" ]; then
+            echo ">> toolchain-only mode (no iOS stdlib)"
+            sed -i '' 's/^build-swift-dynamic-stdlib=1/build-swift-dynamic-stdlib=0/' "$PRESET"
+            sed -i '' 's/^build-toolchain-only=0/build-toolchain-only=1/' "$PRESET"
+          else
+            echo ">> full mode (with iOS stdlib dylibs)"
+          fi
+          grep -E '^build-(toolchain-only|swift-(static|dynamic)-stdlib)=' "$PRESET"
+
+      - name: Fetch Swift sources
+        env:
+          SWIFT_BRANCH: ${{ inputs.swift_branch }}
+        run: make swift
+
+      - name: Build iOS Swift toolchain
+        env:
+          SWIFT_BRANCH: ${{ inputs.swift_branch }}
+        run: make .SwiftToolchain-iphoneos
+
+      - name: Package toolchain
+        env:
+          SWIFT_BRANCH: ${{ inputs.swift_branch }}
+        run: make swift-toolchain
+
+      - name: Report toolchain shape
+        if: always()
+        run: |
+          test -f SwiftToolchain.zip || exit 0
+          ls -lh SwiftToolchain.zip
+          echo "--- bin ---"
+          ls SwiftToolchain/usr/bin | head -50
+          echo "--- iphoneos stdlib dylibs ---"
+          ls -lh SwiftToolchain/usr/lib/swift/iphoneos/*.dylib 2>/dev/null | head -30 || echo "(none)"
+
+      - name: Archive artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwiftToolchain
+          path: SwiftToolchain.zip
+          retention-days: 7
+          if-no-files-found: warn
